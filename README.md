@@ -429,6 +429,56 @@ if result.Index > 0 {
 
 This is a best-effort no allocation sub slice of the original json. This method utilizes the `result.Index` field, which is the position of the raw data in the original json. It's possible that the value of `result.Index` equals zero, in which case the `result.Raw` is converted to a `[]byte`.
 
+## Streaming chunked queries
+
+When a large JSON document arrives as an arbitrary sequence of byte chunks
+(for example from a network reader), `Get`/`GetBytes` require the whole
+document first. Use `StreamQuery` for a reusable incremental path queryer
+that processes each chunk as it arrives:
+
+```go
+q := gjson.NewStreamQuery("users.0.name")
+for {
+    n, err := reader.Read(buf)
+    if n > 0 {
+        if _, werr := q.Write(buf[:n]); werr != nil {
+            return werr
+        }
+    }
+    if err == io.EOF {
+        break
+    }
+    if err != nil {
+        return err
+    }
+}
+result, err := q.Finish()
+if err != nil {
+    // *gjson.StreamError with Kind StreamErrTruncated, StreamErrSyntax,
+    // StreamErrExtraData, StreamErrDepthLimit, StreamErrValueLimit, ...
+    return err
+}
+fmt.Println(result.String())
+```
+
+`Write` accepts any chunk boundaries, including splits inside a UTF-8
+sequence, a JSON `\uXXXX` escape or a number. For the supported path forms —
+plain keys, backslash-escaped keys (such as `a\.b` for the key `a.b`) and
+decimal array indices — the final `Result` is identical to `Get`/`GetBytes`
+for the same bytes, including `Type`, `Raw`, `Str`, `Num` and the global
+byte offset in `Index`.
+
+A matched value is only returned after its complete raw token has been read;
+`Finish` reports truncation, syntax errors and extra root values as
+`*StreamError`, while a complete document with no match returns the zero
+`Result` and a nil error (just like `Get`). Call `Reset` to reuse the queryer
+for another document with the same path. The queryer never buffers ignored
+subtrees; nesting depth and the single matched value buffer are bounded by
+`WithStreamMaxDepth` and `WithStreamMaxValueBytes` (also
+`WithStreamMaxKeyBytes`). A one-shot helper is available as
+`gjson.StreamGet(data, path)`, and `gjson.StreamGetReader(r, path)` streams
+from an `io.Reader`.
+
 ## Performance
 
 Benchmarks of GJSON alongside [encoding/json](https://golang.org/pkg/encoding/json/), 
